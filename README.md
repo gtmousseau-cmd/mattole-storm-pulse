@@ -250,7 +250,7 @@ The model does not estimate physical velocity, local flow depth, or reach-scale 
 
 - `index.qmd`
 - `index.html`
-- `figures/mattole_final_order_widths.gif`
+- `figures/mattole_final_order_widths_high_resolution.gif` 
 
 ## Software
 
@@ -322,3 +322,27 @@ phase4_animation.R
 7. Confirm that the final animation exists in the `figures/` directory.
 
 The Quarto report documents the data sources, processing steps, calculations, results, assumptions, and limitations in greater detail.
+
+### Local-only files
+
+The complete `mattole_reaches_all` shapefile dataset is retained in the local project archive because `data/mattole_reaches_all.shp` exceeds GitHub's web-upload limit.
+
+The local shapefile dataset includes:
+
+- `mattole_reaches_all.shp`
+- `mattole_reaches_all.shx`
+- `mattole_reaches_all.dbf`
+- `mattole_reaches_all.prj`
+- `mattole_reaches_all.cpg`
+- `mattole_reaches_all.sbn`
+- `mattole_reaches_all.sbx`
+
+The processed reach-attribute CSV is included in the repository.
+
+One processed routing-output CSV exceeded GitHub’s 25 MB web-upload limit and is retained in the local project archive.
+
+The complete high-resolution animation output is:
+
+- `figures/mattole_final_order_widths_high_resolution.gif`
+
+The animation is also embedded in `index.html` for web viewing. The report, README, R scripts, and smaller processed data files are included in the GitHub repository. The complete shapefile and routing-output files remain available in the local project archive.
