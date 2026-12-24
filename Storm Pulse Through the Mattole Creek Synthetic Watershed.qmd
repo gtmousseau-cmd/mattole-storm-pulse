@@ -1,0 +1,832 @@
+---
+title: "Storm Pulse Through the Mattole Creek Synthetic Watershed"
+author: "J. Mousseau"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+    fig-width: 9
+    fig-height: 6
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+library(tidyverse)
+library(sf)
+library(lubridate)
+library(knitr)
+library(scales)
+
+setwd("D:/mattole-storm-pulse")
+
+event <- read_csv(
+  "outputs/event_with_effective_precip.csv",
+  show_col_types = FALSE
+)
+
+event_metrics <- read_csv(
+  "data/event_metrics.csv",
+  show_col_types = FALSE
+)
+
+reaches <- read_csv(
+  "data/mattole_reach_attributes.csv",
+  show_col_types = FALSE
+)
+
+reach_geometry <- st_read(
+  "data/mattole_reaches_all.shp",
+  quiet = TRUE
+)
+
+routed_reaches <- read_csv(
+  "outputs/routed_reaches.csv",
+  show_col_types = FALSE
+)
+
+event <- event %>%
+  mutate(
+    time = ymd_hms(
+      as.character(time),
+      tz = "UTC"
+    )
+  ) %>%
+  arrange(time)
+
+event_metrics <- event_metrics %>%
+  mutate(
+    event_start = ymd_hms(
+      as.character(event_start),
+      tz = "UTC"
+    ),
+    event_end = ymd_hms(
+      as.character(event_end),
+      tz = "UTC"
+    )
+  )
+
+gage_id <- "USGS-11469000"
+gage_x <- 390934.2877
+gage_y <- 4463375.00024
+
+selected_event_id <- 110
+runoff_coefficient <- 0.119
+assumed_velocity_m_s <- 1.0
+outlet_reach_id <- 9413
+
+event <- event %>%
+  mutate(
+    dt_seconds = c(
+      0,
+      diff(as.numeric(time))
+    ),
+    discharge_volume_m3 =
+      discharge_m3s * dt_seconds
+  )
+
+event_start <- min(
+  event$time,
+  na.rm = TRUE
+)
+
+event_end <- max(
+  event$time,
+  na.rm = TRUE
+)
+
+event_duration_hours <- as.numeric(
+  difftime(
+    event_end,
+    event_start,
+    units = "hours"
+  )
+)
+
+event_duration_days <- event_duration_hours / 24
+
+total_precip_mm <- sum(
+  event$precip_mm,
+  na.rm = TRUE
+)
+
+maximum_precip_mm <- max(
+  event$precip_mm,
+  na.rm = TRUE
+)
+
+maximum_precip_time <- event$time[
+  which.max(event$precip_mm)
+]
+
+total_effective_precip_mm <- sum(
+  event$effective_precip_mm,
+  na.rm = TRUE
+)
+
+maximum_effective_precip_mm <- max(
+  event$effective_precip_mm,
+  na.rm = TRUE
+)
+
+maximum_effective_precip_time <- event$time[
+  which.max(event$effective_precip_mm)
+]
+
+maximum_discharge_m3s <- max(
+  event$discharge_m3s,
+  na.rm = TRUE
+)
+
+maximum_discharge_time <- event$time[
+  which.max(event$discharge_m3s)
+]
+
+rainfall_to_discharge_lag_hours <- as.numeric(
+  difftime(
+    maximum_discharge_time,
+    maximum_precip_time,
+    units = "hours"
+  )
+)
+
+total_event_discharge_volume_m3 <- sum(
+  event$discharge_volume_m3,
+  na.rm = TRUE
+)
+
+candidate_event_count <- nrow(
+  event_metrics
+)
+
+network_crs <- st_crs(
+  reach_geometry
+)
+
+network_crs_label <- network_crs$input
+
+if (
+  length(network_crs_label) == 0 ||
+  is.na(network_crs_label)
+) {
+  if (!is.na(network_crs$epsg)) {
+    network_crs_label <- paste0(
+      "EPSG:",
+      network_crs$epsg
+    )
+  } else {
+    network_crs_label <-
+      "CRS recorded in source shapefile"
+  }
+}
+
+reach_summary <- reaches %>%
+  summarise(
+    reach_count = n(),
+    minimum_length_m = min(
+      length_m,
+      na.rm = TRUE
+    ),
+    maximum_length_m = max(
+      length_m,
+      na.rm = TRUE
+    ),
+    minimum_slope_dec = min(
+      slope_dec,
+      na.rm = TRUE
+    ),
+    maximum_slope_dec = max(
+      slope_dec,
+      na.rm = TRUE
+    ),
+    minimum_slope_pct = min(
+      slope_pct,
+      na.rm = TRUE
+    ),
+    maximum_slope_pct = max(
+      slope_pct,
+      na.rm = TRUE
+    ),
+    minimum_strahler_order = min(
+      strahler_order,
+      na.rm = TRUE
+    ),
+    maximum_strahler_order = max(
+      strahler_order,
+      na.rm = TRUE
+    )
+  )
+
+headwater_reaches <- reaches %>%
+  filter(
+    !from_node %in% reaches$to_node
+  )
+
+headwater_reach_count <- nrow(
+  headwater_reaches
+)
+
+duplicate_reach_id_count <- reaches %>%
+  count(reach_id) %>%
+  filter(n > 1) %>%
+  nrow()
+
+missing_reach_id_count <- sum(
+  is.na(reaches$reach_id)
+)
+
+missing_node_value_count <- sum(
+  is.na(reaches$from_node) |
+    is.na(reaches$to_node)
+)
+
+routed_reach_count <- nrow(
+  routed_reaches
+)
+
+routing_coverage_pct <- 100 *
+  routed_reach_count /
+  nrow(reaches)
+
+connectivity_check <- tibble(
+  Check = c(
+    "Duplicate reach IDs",
+    "Missing reach IDs",
+    "Missing from_node or to_node values",
+    "Headwater reaches identified",
+    "Reaches routed to modeled outlet",
+    "Percent of reaches routed to modeled outlet"
+  ),
+  Result = c(
+    duplicate_reach_id_count,
+    missing_reach_id_count,
+    missing_node_value_count,
+    headwater_reach_count,
+    routed_reach_count,
+    sprintf(
+      "%.2f%%",
+      routing_coverage_pct
+    )
+  )
+)
+
+longest_cumulative_travel_time_hr <- max(
+  routed_reaches$time_to_outlet_hr,
+  na.rm = TRUE
+)
+
+storm_metrics <- tibble(
+  Metric = c(
+    "Selected event",
+    "Candidate events evaluated",
+    "Storm start",
+    "Storm end",
+    "Event duration",
+    "Maximum hourly precipitation",
+    "Time of precipitation peak",
+    "Peak observed hourly-mean discharge",
+    "Time of discharge peak",
+    "Rainfall-to-discharge lag",
+    "Total event discharge volume",
+    "Baseflow separation",
+    "Direct runoff volume",
+    "Runoff coefficient",
+    "Maximum cumulative travel time"
+  ),
+  Value = c(
+    paste0(
+      "Event ",
+      selected_event_id
+    ),
+    format(
+      candidate_event_count,
+      big.mark = ","
+    ),
+    format(
+      event_start,
+      "%Y-%m-%d %H:%M UTC"
+    ),
+    format(
+      event_end,
+      "%Y-%m-%d %H:%M UTC"
+    ),
+    paste0(
+      round(event_duration_days, 2),
+      " days"
+    ),
+    paste0(
+      round(maximum_precip_mm, 2),
+      " mm/hour"
+    ),
+    format(
+      maximum_precip_time,
+      "%Y-%m-%d %H:%M UTC"
+    ),
+    paste0(
+      round(maximum_discharge_m3s, 2),
+      " m3/s"
+    ),
+    format(
+      maximum_discharge_time,
+      "%Y-%m-%d %H:%M UTC"
+    ),
+    paste0(
+      round(rainfall_to_discharge_lag_hours, 2),
+      " hours"
+    ),
+    paste0(
+      format(
+        total_event_discharge_volume_m3,
+        big.mark = ",",
+        scientific = FALSE
+      ),
+      " m3"
+    ),
+    "Not performed",
+    "Not calculated because baseflow was not separated",
+    format(
+      runoff_coefficient,
+      nsmall = 3
+    ),
+    paste0(
+      round(
+        longest_cumulative_travel_time_hr,
+        2
+      ),
+      " hours"
+    )
+  )
+)
+
+effective_metrics <- tibble(
+  Metric = c(
+    "Total storm precipitation",
+    "Total effective precipitation",
+    "Maximum effective precipitation",
+    "Maximum effective precipitation time",
+    "Runoff coefficient"
+  ),
+  Value = c(
+    paste0(
+      round(total_precip_mm, 2),
+      " mm"
+    ),
+    paste0(
+      round(total_effective_precip_mm, 2),
+      " mm"
+    ),
+    paste0(
+      round(maximum_effective_precip_mm, 2),
+      " mm"
+    ),
+    format(
+      maximum_effective_precip_time,
+      "%Y-%m-%d %H:%M UTC"
+    ),
+    format(
+      runoff_coefficient,
+      nsmall = 3
+    )
+  )
+)
+
+preferred_animation_file <- file.path(
+  "figures",
+  "mattole_final_order_widths.gif"
+)
+
+gif_candidates <- list.files(
+  "figures",
+  pattern = "\\.gif$",
+  full.names = TRUE,
+  ignore.case = TRUE
+)
+
+if (
+  file.exists(preferred_animation_file)
+) {
+  animation_file <- preferred_animation_file
+} else if (
+  length(gif_candidates) > 0
+) {
+  animation_file <- gif_candidates[1]
+} else {
+  stop(
+    "No GIF was found in the figures directory."
+  )
+}
+
+animation_filename <- basename(
+  animation_file
+)
+
+animation_uri <- knitr::image_uri(
+  animation_file
+)
+```
+
+# Project overview
+
+This project models the movement of an effective-precipitation pulse through a synthetic, one-dimensional stream network for the Mattole Creek watershed upstream of USGS monitoring location `USGS-11469000`.
+
+The project combines precipitation, observed discharge, watershed boundary information, synthetic stream-network geometry, Strahler stream order, reach length, directed slope, and assumed travel times.
+
+All timestamps were handled in Coordinated Universal Time (UTC).
+
+The analysis was performed in R and RStudio. R was used for data preparation, timestamp checks, storm-event screening, discharge aggregation, effective-precipitation calculations, travel-time calculations, plotting, metric calculation, and animation rendering.
+
+# Storm selection and event definition
+
+Precipitation events were separated using a minimum rainfall gap of 24 hours. A total of `r format(candidate_event_count, big.mark = ",")` candidate precipitation events were evaluated.
+
+Candidate events were ranked by total precipitation and then screened using discharge continuity. Events with discharge sampling gaps greater than 15 minutes were excluded from consideration as complete events. Event 110 was selected as the largest complete precipitation event.
+
+The selected event began on `r format(event_start, "%B %d, %Y at %H:%M UTC")` and ended on `r format(event_end, "%B %d, %Y at %H:%M UTC")`. The event duration was approximately `r round(event_duration_days, 2)` days.
+
+The maximum hourly precipitation was `r round(maximum_precip_mm, 2)` mm at `r format(maximum_precip_time, "%B %d, %Y at %H:%M UTC")`.
+
+The maximum observed discharge in the hourly-mean series was `r round(maximum_discharge_m3s, 2)` m³/s at `r format(maximum_discharge_time, "%B %d, %Y at %H:%M UTC")`.
+
+The rainfall-to-discharge lag was approximately `r round(rainfall_to_discharge_lag_hours, 2)` hours.
+
+# Storm metrics
+
+```{r}
+kable(
+  storm_metrics,
+  caption = "Selected storm metrics"
+)
+```
+
+# Data sources and preparation
+
+## Precipitation data
+
+Precipitation data were obtained from:
+
+- Western Regional Climate Center sub-daily station archive:  
+  https://wrcc.app/stations/sub-daily
+- California Department of Water Resources CDEC:  
+  https://cdec.water.ca.gov/dynamicapp/QueryDaily?s=HNY&d=2026-11-26T03:57
+
+The precipitation stations were:
+
+- `PTEC1`: Cooskie Mountain
+- `HONC1`: Honeydew
+
+Cooskie Mountain data were downloaded for individual years from 2000 through 2025, generally covering January 1 through December 31 where data were available. These annual files were combined into a single CSV dataset.
+
+The two-gauge precipitation workflow combined records from `PTEC1` (Cooskie Mountain) and `HONC1` (Honeydew). The CSV metadata identify 2,144 `HONC1` records as `filled_from_PTEC1`, indicating that Cooskie Mountain records were used to supplement Honeydew records where gaps occurred.
+
+The combined precipitation dataset covers January 2, 2000 through November 26, 2026. The combined records were stored as CSV files and processed in R.
+
+Precipitation values were converted from inches to millimeters using:
+
+```text
+Precipitation in millimeters =
+precipitation in inches × 25.4
+```
+
+The final event precipitation series was organized at an hourly time step.
+
+## Discharge data
+
+Discharge data were obtained from the USGS monitoring location `USGS-11469000` using parameter code `00060`.
+
+The raw discharge data consisted of 15-minute observations in cubic feet per second. Four 15-minute observations were aggregated into hourly means and converted to cubic meters per second.
+
+The conversion used was:
+
+```text
+1 cubic foot per second =
+0.028316846592 cubic meters per second
+```
+
+The selected event had no missing discharge values and a maximum discharge sampling gap of 15 minutes.
+
+The reported discharge peak in this report is the maximum hourly mean after aggregation of the original 15-minute observations.
+
+No baseflow separation was performed. The hydrograph therefore represents observed discharge at the USGS gage.
+
+## Effective precipitation
+
+Effective precipitation was calculated in R using a fixed basin-wide runoff coefficient of `r runoff_coefficient`.
+
+```text
+Effective precipitation =
+observed precipitation × 0.119
+```
+
+The selected event contained total storm precipitation of `r round(total_precip_mm, 2)` mm and total effective precipitation of `r round(total_effective_precip_mm, 2)` mm.
+
+Maximum effective precipitation was `r round(maximum_effective_precip_mm, 2)` mm at `r format(maximum_effective_precip_time, "%Y-%m-%d %H:%M UTC")`.
+
+Effective precipitation is a calculated modeling variable. It was not separately observed at a precipitation station.
+
+## Effective-precipitation metrics
+
+```{r}
+kable(
+  effective_metrics,
+  caption = "Calculated effective-precipitation metrics"
+)
+```
+
+# Basin and synthetic stream network
+
+The study area consists of one basin delineated upstream of the discharge gage `USGS-11469000`. Subbasins were not modeled.
+
+The watershed boundary and approximate gage location were obtained using USGS StreamStats.
+
+The coordinate reference system used by the network shapefile was:
+
+`r network_crs_label`
+
+The projected gage coordinates used in the workflow were:
+
+```text
+x = 390934.2877
+y = 4463375.00024
+```
+
+The ArcGIS Near tool was used to identify the nearest synthetic stream reach to the gage point. This procedure identified `reach_id = 9413` as the modeled outlet/gage reach used for routing.
+
+The synthetic stream network contains `r format(reach_summary$reach_count, big.mark = ",")` reach records and includes Strahler stream orders `r reach_summary$minimum_strahler_order` through `r reach_summary$maximum_strahler_order`.
+
+Each `reach_id` uniquely identifies one synthetic stream segment. The `from_node` identifies the upstream endpoint node of a directed reach, and the `to_node` identifies its downstream endpoint node.
+
+Reach lengths were derived from the synthetic stream-network geometry.
+
+Reach lengths range from approximately `r round(reach_summary$minimum_length_m, 2)` to `r round(reach_summary$maximum_length_m, 2)` meters.
+
+A 1-meter DEM was processed in ArcGIS Pro to support the synthetic stream-network and endpoint-elevation workflow. Upstream and downstream endpoint elevations were stored as `elev_up_m` and `elev_dn_m`.
+
+Directed slope was calculated as:
+
+```text
+Directed decimal slope =
+(upstream endpoint elevation − downstream endpoint elevation)
+÷ reach length
+```
+
+The network contains `r headwater_reach_count` identified headwater reaches. Headwater reaches were identified as reaches whose `from_node` does not occur as another reach's `to_node`.
+
+Directed slope values range from `r round(reach_summary$minimum_slope_dec, 4)` to `r round(reach_summary$maximum_slope_dec, 4)` as decimal slope, equivalent to approximately `r round(reach_summary$minimum_slope_pct, 2)` to `r round(reach_summary$maximum_slope_pct, 2)` percent slope.
+
+Network preparation and attribute calculations were completed using ArcGIS Pro Desktop and R.
+
+## Network-connectivity quality check
+
+The network-connectivity checks evaluated duplicate reach IDs, missing reach IDs, missing node values, headwater identification, and routing coverage.
+
+```{r}
+kable(
+  connectivity_check,
+  caption = "Synthetic network-connectivity checks"
+)
+```
+
+The routing workflow traced upstream reaches by matching each reach's `to_node` to the downstream node of the next reach. The modeled outlet reach was included in the routed network.
+
+# Routing and travel-time methods
+
+The routing model used an assumed mean stream velocity of `r assumed_velocity_m_s` m/s. This is an effective travel-time coefficient, not a measured physical velocity.
+
+The travel-time formula was:
+
+```text
+Reach travel time =
+reach length ÷ assumed mean stream velocity
+```
+
+At a junction, each upstream reach inherited the cumulative travel time associated with its downstream path and added its own reach travel time:
+
+```text
+Cumulative time to outlet =
+current reach travel time + downstream cumulative travel time
+```
+
+The longest cumulative travel time in the routed network was `r round(longest_cumulative_travel_time_hr, 2)` hours.
+
+Path-wise travel times were retained as continuous hour values in the routed reach table. For the hourly routing kernel, travel times were grouped into whole-hour delay bins using rounding.
+
+During animation rendering, the effective-precipitation signal was sampled at the source time associated with each network point using linear interpolation.
+
+For each network point, the source precipitation time was shifted backward from the animation time according to that point's remaining travel time to the outlet. The effective-precipitation value at that shifted source time was then evaluated. Points exceeding the effective-precipitation threshold were displayed as active network segments.
+
+The model does not estimate physical velocity, local flow depth, or reach-scale discharge. It is a one-dimensional timing and connectivity visualization.
+
+# Static watershed map
+
+The static map below displays the synthetic stream network used in the animation.
+
+```{r}
+ggplot() +
+  geom_sf(
+    data = reach_geometry,
+    color = "grey72",
+    linewidth = 0.12
+  ) +
+  labs(
+    title = "Synthetic Mattole Creek Stream Network",
+    subtitle = "Basin delineated upstream of USGS-11469000",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_void() +
+  theme(
+    plot.title = element_text(
+      face = "bold"
+    ),
+    plot.subtitle = element_text(
+      color = "grey30"
+    )
+  )
+```
+
+# Static hourly precipitation
+
+```{r}
+ggplot(
+  event,
+  aes(
+    x = time,
+    y = precip_mm
+  )
+) +
+  geom_col(
+    fill = "#9ECAE1",
+    color = "#6BAED6",
+    linewidth = 0.15
+  ) +
+  labs(
+    title = "Hourly Observed Precipitation",
+    x = "Time (UTC)",
+    y = "Precipitation (mm/hour)"
+  ) +
+  theme_minimal()
+```
+
+# Static observed discharge hydrograph
+
+The hydrograph shown below is observed discharge only. No modeled outlet hydrograph was created, so there are no modeled-versus-observed peak differences to report.
+
+```{r}
+ggplot(
+  event,
+  aes(
+    x = time,
+    y = discharge_m3s
+  )
+) +
+  geom_area(
+    fill = "#9ECAE1",
+    alpha = 0.65
+  ) +
+  geom_line(
+    color = "#08519C",
+    linewidth = 0.75
+  ) +
+  geom_point(
+    data = event %>%
+      slice_max(
+        discharge_m3s,
+        n = 1,
+        with_ties = FALSE
+      ),
+    color = "#08306B",
+    fill = "white",
+    shape = 21,
+    size = 2.5,
+    stroke = 0.8
+  ) +
+  labs(
+    title = "Observed Discharge at USGS-11469000",
+    x = "Time (UTC)",
+    y = "Discharge (m³/s)"
+  ) +
+  theme_minimal()
+```
+
+# Final storm-pulse animation
+
+The animation does not display the entire 13-day precipitation event. It displays a focused subset beginning 18 hours before peak precipitation and ending 30 hours after peak discharge.
+
+This shorter window was selected to show the relative pre-event condition, the precipitation pulse, and the subsequent discharge response clearly. The pre-event portion provides visual context for the baseline discharge condition, but it is not a formal baseflow separation.
+
+The animation shows modeled pulse arrival through a one-dimensional synthetic stream network. Blue reaches indicate active modeled water movement, while grey reaches indicate inactive network segments. The hydrograph remains the observed discharge record at the USGS gage.
+
+The animation is embedded below using a data URI so that it remains available in the rendered HTML report.
+
+```{r}
+htmltools::tags$img(
+  src = animation_uri,
+  alt = "Mattole Creek modeled storm pulse animation",
+  style = "width: 100%; height: auto;"
+)
+```
+
+```{r}
+htmltools::tags$a(
+  href = animation_uri,
+  download = animation_filename,
+  target = "_blank",
+  "Open or download the final storm-pulse animation"
+)
+```
+
+# Hydrograph results
+
+The maximum hourly precipitation was `r round(maximum_precip_mm, 2)` mm at `r format(maximum_precip_time, "%Y-%m-%d %H:%M UTC")`.
+
+The peak observed hourly-mean discharge was `r round(maximum_discharge_m3s, 2)` m³/s at `r format(maximum_discharge_time, "%Y-%m-%d %H:%M UTC")`.
+
+The rainfall-to-discharge lag was `r round(rainfall_to_discharge_lag_hours, 2)` hours.
+
+The total observed discharge volume over the selected event was `r format(total_event_discharge_volume_m3, big.mark = ",", scientific = FALSE)` m³.
+
+No direct-runoff volume was calculated because baseflow separation was not performed.
+
+No modeled outlet hydrograph was created. The discharge hydrograph in this report is observed-only.
+
+# Interpretation
+
+The animation provides a visual representation of how effective precipitation may move through a synthetic drainage network when travel times are estimated from reach lengths and an assumed mean stream velocity.
+
+The animation should be interpreted as a conceptual routing visualization rather than a prediction of local discharge. It illustrates relative timing and network connectivity, not flood depth, inundation extent, or reach-scale flow magnitude.
+
+The apparent timing of active reaches depends on the effective-precipitation series, the routing assumptions, the network geometry, the cumulative travel-time calculation, and the selected animation window.
+
+# Assumptions and limitations
+
+The analysis uses a fixed basin-wide runoff coefficient of `r runoff_coefficient`. This coefficient is a simplified representation of direct storm runoff. It does not explicitly model infiltration, interception, evapotranspiration, surface storage, soil moisture, groundwater exchange, or delayed subsurface flow.
+
+The routing model uses an assumed mean stream velocity of `r assumed_velocity_m_s` m/s to derive effective travel times from reach lengths. This is not a measured physical velocity.
+
+The model does not estimate discharge, velocity, or water depth within individual reaches.
+
+The animation shows modeled pulse arrival through a one-dimensional synthetic stream network. It is not a flood-depth model, two-dimensional inundation model, hydraulic model, or predictive flood model.
+
+No baseflow separation was performed. The discharge hydrograph represents observed discharge at the USGS gage, including the pre-event flow condition.
+
+The animation displays only a focused subset of the selected event. It begins 18 hours before peak precipitation and ends 30 hours after peak discharge. Consequently, it emphasizes the storm pulse and response rather than representing the entire 13-day event.
+
+The CSV metadata identify 2,144 `HONC1` records as `filled_from_PTEC1`. These supplemented records should be distinguished from directly observed station records when interpreting station-specific precipitation totals.
+
+Honeydew and Cooskie Mountain records were combined in the paired-gauge workflow. The selected December 2002 event was represented by the available Cooskie Mountain precipitation records.
+
+The synthetic stream network depends on the watershed boundary, elevation data, stream-network extraction, reach geometry, and processing decisions used during the project.
+
+The modeled travel times depend directly on the assumed velocity and reach lengths. Changing the assumed velocity would change the timing of the modeled pulse.
+
+# Programs and software
+
+The project used:
+
+- R
+- RStudio
+- ArcGIS Pro Desktop
+- USGS StreamStats
+- Google Earth Pro
+- U.S. Geological Survey National Map LiDAR Explorer
+- Western Regional Climate Center data services
+- California Department of Water Resources CDEC
+- USGS Water Data services
+
+The main R packages used were:
+
+- `tidyverse`
+- `sf`
+- `ggplot2`
+- `patchwork`
+- `gifski`
+- `lubridate`
+- `knitr`
+- `scales`
+
+ChatGPT was used as an AI-assisted tutor for code troubleshooting, organization, and documentation. All project decisions, data checks, code execution, output review, and final interpretation were completed and verified by the student.
+
+# Reproducibility
+
+The analysis was organized into separate R scripts for storm selection, event preparation, network and travel-time preparation, and animation rendering.
+
+The main workflow was:
+
+1. Download and combine precipitation records.
+2. Download and aggregate USGS discharge observations.
+3. Define candidate precipitation events using a 24-hour rainfall-gap rule.
+4. Screen candidate events for discharge continuity.
+5. Select Event 110 as the largest complete event.
+6. Convert precipitation and discharge units.
+7. Calculate effective precipitation using the fixed runoff coefficient.
+8. Prepare the synthetic stream network and reach attributes.
+9. Use the ArcGIS Near tool to identify the modeled gage/outlet reach.
+10. Extract endpoint elevations and calculate directed slopes.
+11. Calculate cumulative reach travel times.
+12. Render the final focused storm-pulse animation.
+13. Render this Quarto report.
+
+The final report was rendered from `index.qmd` using Quarto in RStudio.
